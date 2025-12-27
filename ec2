@@ -1,0 +1,209 @@
+#!/bin/bash
+# Shebang: tells the OS to execute this script using the Bash shell
+
+set -euo pipefail
+# -e : Exit immediately if any command fails (non-zero exit code)
+# -u : Treat unset variables as an error
+# -o pipefail : If any command in a pipeline fails, the pipeline fails
+# Example:
+#   aws ec2 describe-instances | grep running
+#   If aws fails, script exits (good for automation safety)
+
+check_awscli() {
+    # Function to check whether AWS CLI is installed
+
+    if ! command -v aws &>/dev/null; then
+        # command -v aws → checks if 'aws' command exists
+        # &>/dev/null → suppress output
+        return 1
+        # return 1 means "AWS CLI not found"
+    fi
+
+    return 0
+    # return 0 means "AWS CLI exists"
+}
+
+install_awscli() {
+    # Function to install AWS CLI v2 (Ubuntu/Debian based systems)
+
+    echo "Installing AWS CLI v2..."
+
+    # Download AWS CLI zip file silently
+    curl -s https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o awscliv2.zip
+    # Example:
+    #   -s → silent
+    #   -o → output file name
+
+    # Update package list
+    sudo apt-get update -y
+
+    # Install unzip utility (required to extract AWS CLI)
+    sudo apt-get install -y unzip
+
+    # Extract AWS CLI installer
+    unzip -q awscliv2.zip
+    # -q → quiet mode (no output)
+
+    # Run AWS CLI installer
+    sudo ./aws/install
+
+    # Remove downloaded and extracted files (cleanup)
+    rm -rf awscliv2.zip aws
+
+    # Verify AWS CLI installation
+    aws --version
+    # Example output:
+    # aws-cli/2.15.10 Python/3.11 Linux/5.15 exe/x86_64
+}
+
+check_aws_auth() {
+    # Function to check AWS credentials and permissions
+
+    if ! aws sts get-caller-identity &>/dev/null; then
+        # aws sts get-caller-identity verifies:
+        # - AWS credentials
+        # - IAM permissions
+        # - AWS account access
+
+        echo "AWS CLI is not configured. Run: aws configure" >&2
+        # >&2 sends message to stderr
+
+        exit 1
+        # Exit script if authentication fails
+    fi
+}
+
+wait_for_instance() {
+    local instance_id="$1"
+    # $1 → first argument passed to function
+    # Example:
+    # wait_for_instance i-0123456789abcdef
+
+    echo "Waiting for instance $instance_id to be running..."
+
+    while true; do
+        # Infinite loop until instance becomes running or fails
+
+        state=$(aws ec2 describe-instances \
+            --instance-ids "$instance_id" \
+            --query 'Reservations[0].Instances[0].State.Name' \
+            --output text)
+
+        # Example returned values:
+        # pending | running | stopping | stopped | terminated
+
+        case "$state" in
+            running)
+                echo "Instance $instance_id is running."
+                break
+                # Exit loop when instance is running
+                ;;
+            pending)
+                sleep 10
+                # Wait 10 seconds before checking again
+                ;;
+            *)
+                echo "Instance entered unexpected state: $state" >&2
+                exit 1
+                # Exit script if instance fails
+                ;;
+        esac
+    done
+}
+
+validate_inputs() {
+    # Function to ensure required variables are not empty
+
+    for var in AMI_ID KEY_NAME SUBNET_ID SECURITY_GROUP_IDS; do
+        # Loop through required variable names
+
+        if [[ -z "${!var}" ]]; then
+            # ${!var} → indirect variable expansion
+            # Example:
+            # var=AMI_ID → ${!var} → value of AMI_ID
+
+            echo "Error: $var is required" >&2
+            exit 1
+        fi
+    done
+}
+
+create_ec2_instance() {
+    # Function to create an EC2 instance
+
+    local ami_id="$1"
+    local instance_type="$2"
+    local key_name="$3"
+    local subnet_id="$4"
+    local security_group_ids="$5"
+    local instance_name="$6"
+
+    instance_id=$(aws ec2 run-instances \
+        --image-id "$ami_id" \
+        --instance-type "$instance_type" \
+        --key-name "$key_name" \
+        --subnet-id "$subnet_id" \
+        --security-group-ids $security_group_ids \
+        --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$instance_name}]" \
+        --query 'Instances[0].InstanceId' \
+        --output text)
+
+    # Example instance_id:
+    # i-0abc123def4567890
+
+    echo "Instance created: $instance_id"
+
+    # Wait until instance becomes running
+    wait_for_instance "$instance_id"
+}
+
+main() {
+    # Main function (script execution starts here)
+
+    if ! check_awscli; then
+        # If AWS CLI is not installed
+        install_awscli
+    fi
+
+    # Check AWS authentication
+    check_aws_auth
+
+    # -------------------------
+    # User-defined variables
+    # -------------------------
+
+    AMI_ID="ami-0abcdef1234567890"
+    # Example:
+    # Amazon Linux 2 AMI ID
+
+    INSTANCE_TYPE="t2.micro"
+    # Free-tier eligible instance type
+
+    KEY_NAME="my-key"
+    # Existing EC2 key pair name
+
+    SUBNET_ID="subnet-123456"
+    # Subnet where instance will be launched
+
+    SECURITY_GROUP_IDS="sg-123456"
+    # One or more security groups (space-separated)
+
+    INSTANCE_NAME="Shell-Script-EC2-Demo"
+    # Name tag for EC2 instance
+
+    # Validate required inputs
+    validate_inputs
+
+    # Create EC2 instance
+    create_ec2_instance \
+        "$AMI_ID" \
+        "$INSTANCE_TYPE" \
+        "$KEY_NAME" \
+        "$SUBNET_ID" \
+        "$SECURITY_GROUP_IDS" \
+        "$INSTANCE_NAME"
+}
+
+# Call main function and pass script arguments
+main "$@"
+
